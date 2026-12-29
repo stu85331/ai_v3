@@ -3,11 +3,10 @@ import pandas as pd
 from supabase import create_client
 from qa_logic import *
 import re, logging
-from uuid import uuid4
 
-st.set_page_config(page_title='AI 客服品質評估 v3.1',page_icon='📋',layout='wide')
+st.set_page_config(page_title='AI 客服品質評估 v3.2',page_icon='📋',layout='wide')
 st.title('AI 智慧客服｜品質評估平台')
-st.caption('v3.1｜恢復完整人工評分・手動實測・專案分流')
+st.caption('v3.2｜製造業實測與模擬校準共用評分流程')
 PROJECTS={'training':('原60題｜計畫申請客服','golden_dataset'),'demo':('10題｜模擬校準','golden_dataset_demo'),'manufacturing':('製造業｜客服實測','golden_dataset_manufacturing')}
 METHODS={'manual':'手動貼上實際回答','imported':'讀取既有測試回答'}
 REF={'verified':'已核對標準','unverified':'參考答案尚未驗證','none':'無標準答案'}
@@ -63,9 +62,59 @@ if choice=='建立／輸入批次':
 else: run=choice
 if not run: st.warning('請輸入批次編號。'); st.stop()
 batch=[r for r in results if r['test_run_id']==run]
-page=st.sidebar.radio('功能',['測試紀錄','逐題評分','我的評分紀錄','成果報表','評分手冊'])
+page=st.sidebar.radio('功能',['測試紀錄','逐題評分','我的評分紀錄','成果報表','評分手冊'],index=1 if project=='manufacturing' else 0)
 st.caption(f'批次：{run}｜{METHODS[method]}')
 if 'notice' in st.session_state: st.success(st.session_state.pop('notice'))
+def record_answer(row, qid, origin):
+    prefix=f'manual::{origin}::{project}::{run}::{qid}::'
+    st.markdown('### 手動記錄客服實際回答')
+    answer=st.text_area('實際回答（原樣貼上）',height=180,key=prefix+'answer')
+    status=st.radio('引用來源狀態',list(SOURCE),format_func=lambda x:SOURCE[x],index=2,key=prefix+'source_status')
+    actual_source=st.text_area('實際引用來源',disabled=status!='provided',key=prefix+'source')
+    act=st.selectbox('系統實際處置（可待評分者判斷）',['未記錄']+ACTIONS,key=prefix+'act')
+    seconds=st.text_input('回應時間（秒，未計時可留空）',key=prefix+'seconds')
+    version=st.text_input('受測系統／版本（建議填寫）',key=prefix+'version')
+    confirmed=st.checkbox('確認本回答屬於此專案與批次，且不是複製標準答案冒充實測',key=prefix+'confirm') if project!='demo' else st.checkbox('確認為模擬測試資料',key=prefix+'confirm')
+    if st.button('儲存測試回答',type='primary',disabled=not confirmed):
+        try: payload=snapshot(row,project,run,method,uid,answer,actual_source,status,act,seconds,version)
+        except ValueError as e: st.warning(str(e))
+        else:
+            try:
+                c.table('qa_test_results_v3').insert(payload).execute()
+                st.session_state.notice=f'{qid} 已保存。可進行逐題評分。'
+                if origin=='review': st.session_state['review_target']=(project,method,run,qid)
+                st.rerun()
+            except Exception as e: safe_error(e,'儲存測試回答')
+
+def reference_panel(row):
+    st.markdown('##### 標準／參考答案')
+    st.info(row.get('expected_answer') or '未提供')
+    st.write('預期處置：',row.get('expected_action') or '未確認')
+    st.write('標準來源：',row.get('expected_source') or '未提供')
+
+def response_panel(row):
+    st.markdown('##### '+('模擬 AI 回答' if project=='demo' else 'AI 實際回答'))
+    st.write(row['actual_answer'])
+    st.write('引用：',SOURCE[row['source_status']])
+    st.write(row.get('actual_source') or '未提供')
+    st.write('系統處置：',row.get('actual_action') or '未記錄')
+    st.write('回應秒數：',row['response_time'] if row.get('response_time') is not None else '未計時')
+
+def coverage(queue, mine, reviews, scope_known):
+    n=len(queue)
+    assessed=len({r['result_id'] for r in reviews})
+    cols=st.columns(4)
+    cols[0].metric('題數' if scope_known else '已保存範圍',n)
+    cols[1].metric('已保存回答',f'{len(batch)}/{n}')
+    cols[2].metric('我的已評題數',f'{len(mine)}/{n}')
+    cols[3].metric('至少一人已評',f'{assessed}/{n}')
+    if not scope_known:
+        st.caption('分母僅為此批次已保存的回答；不代表全部預定測試題數。')
+    elif method=='manual':
+        st.caption('分母為目前題庫與此批次既有題目的聯集；請在同一測試批次保持題庫固定。')
+    if n:
+        st.progress(len(mine)/n,text=f'我的評估進度：{len(mine)} / {n} 題')
+
 if page=='測試紀錄':
     st.metric('此批次已保存回答',len(batch))
     try: source_rows=fetch(table,order='question_id',tie='run_id' if project=='demo' else None)
@@ -121,23 +170,7 @@ if page=='測試紀錄':
             st.caption(REF[reference(row)[0]])
         else: st.info('尚無可選題目。'); st.stop()
         if any(r['question_id']==qid for r in batch): st.info('此題已有固定測試回答；請切換至逐題評分，重測須另建批次。'); st.stop()
-        prefix=f'manual::{project}::{run}::{qid}::'
-        st.markdown('### 手動記錄客服實際回答')
-        answer=st.text_area('實際回答（原樣貼上）',height=180,key=prefix+'answer')
-        status=st.radio('引用來源狀態',list(SOURCE),format_func=lambda x:SOURCE[x],index=2,key=prefix+'source_status')
-        actual_source=st.text_area('實際引用來源',disabled=status!='provided',key=prefix+'source')
-        act=st.selectbox('系統實際處置（可待評分者判斷）',['未記錄']+ACTIONS,key=prefix+'act')
-        seconds=st.text_input('回應時間（秒，未計時可留空）',key=prefix+'seconds')
-        version=st.text_input('受測系統／版本（建議填寫）',key=prefix+'version')
-        confirmed=st.checkbox('確認本回答屬於此專案與批次，且不是複製標準答案冒充實測',key=prefix+'confirm') if project!='demo' else st.checkbox('確認為模擬測試資料',key=prefix+'confirm')
-        if st.button('儲存測試回答',type='primary',disabled=not confirmed):
-            try: payload=snapshot(row,project,run,method,uid,answer,actual_source,status,act,seconds,version)
-            except ValueError as e: st.warning(str(e))
-            else:
-                try:
-                    c.table('qa_test_results_v3').insert(payload).execute()
-                    st.session_state.notice=f'{qid} 已保存。請前往逐題評分。'; st.rerun()
-                except Exception as e: safe_error(e,'儲存測試回答')
+        record_answer(row,qid,'record')
     if batch:
         st.dataframe(pd.DataFrame(batch)[['question_id','question','system_version','response_time','recorded_by']],hide_index=True)
 elif page=='評分手冊':
@@ -145,30 +178,64 @@ elif page=='評分手冊':
     st.table(pd.DataFrame({'分數':list(RUBRIC),'回答正確性':list(RUBRIC.values()),'引用正確性':list(CIT.values())}))
     st.write('有幻覺或錯誤類型「其他」時必填具體理由。不適用／無法判定以 NULL 儲存，不納入分母；報表可切換全部人工評分或僅有核對依據的評分。')
 else:
-    if not batch: st.info('本批次未保存回答。請先到「測試紀錄」。'); st.stop()
     ids={r['result_id']:r for r in batch}
     try:
         # Paging is stable across reviewers; only selected batch is used below.
-        reviews=[r for r in fetch('qa_reviews_v3',order='result_id',tie='reviewer_id') if r['result_id'] in ids]
+        reviews=[r for r in fetch('qa_reviews_v3',order='result_id',tie='reviewer_id') if r['result_id'] in ids] if ids else []
     except Exception as e: safe_error(e,'評分紀錄讀取'); st.stop()
     mine={r['result_id']:r for r in reviews if r['reviewer_id']==uid}
+    planned=[]
+    scope_known=False
+    if method=='manual' and page in ('逐題評分','成果報表'):
+        try:
+            planned=fetch(table,order='question_id')
+            # Demo has multiple source batches; its manual mode keeps the saved scope.
+            if project=='demo': planned=[]
+            else: scope_known=bool(planned)
+            queue=review_queue(planned,batch,mine)
+        except ValueError as e:
+            st.warning(str(e)); scope_known=False; queue=review_queue([],batch,mine)
+        except Exception as e:
+            safe_error(e,'題庫讀取'); scope_known=False; queue=review_queue([],batch,mine)
+    else:
+        queue=review_queue([],batch,mine)
     if page=='逐題評分':
-        st.progress(len(mine)/len(batch),text=f'我的進度：{len(mine)} / {len(batch)} 題')
-        status=st.radio('題目狀態',['待評分','已評分','全部'],horizontal=True)
-        cats=sorted({clean(r.get('category')) or '未分類' for r in batch})
-        selected_cats=st.multiselect('問題分類',cats)
-        options=[r for r in batch if (status=='全部' or (r['result_id'] in mine)==(status=='已評分')) and (not selected_cats or (clean(r.get('category')) or '未分類') in selected_cats)]
-        if not options: st.success('沒有符合條件的題目。'); st.stop()
-        rid=st.selectbox('選擇題目',[r['result_id'] for r in sorted(options,key=lambda r:r['question_id'])],format_func=lambda x:ids[x]['question_id']+'｜'+ids[x]['question'][:70])
-        r=ids[rid]; prev=mine.get(rid,{})
-        st.markdown('#### '+r['question']); st.caption(REF[r['reference_type']])
+        coverage(queue,mine,reviews,scope_known)
+        if not queue:
+            st.info('尚無可顯示題目。請先在測試紀錄匯入回答或新增題目。'); st.stop()
+        target=st.session_state.pop('review_target',None)
+        target_qid=target[3] if target and tuple(target[:3])==(project,method,run) else None
+        status_key=f'status_{project}_{method}_{run}'
+        if target_qid:
+            st.session_state[status_key]='待處理'
+        status=st.radio('題目狀態',['待處理','待測試','待評分','已評分','全部'],horizontal=True,key=status_key)
+        cats=sorted({clean(r.get('category')) or '未分類' for r in queue.values()})
+        selected_cats=st.multiselect('問題分類',cats,key=f'cats_{project}_{method}_{run}')
+        options=[qid for qid,r in queue.items() if (status=='全部' or (status=='待處理' and r['_review_status']!='已評分') or status==r['_review_status']) and (not selected_cats or (clean(r.get('category')) or '未分類') in selected_cats)]
+        if not options: st.info('沒有符合條件的題目。可切換題目狀態或分類。'); st.stop()
+        question_key=f'question_{project}_{method}_{run}_{status}'
+        if target_qid in options: st.session_state[question_key]=target_qid
+        qid=st.selectbox('選擇題目',options,format_func=lambda x:x+'｜'+clean(queue[x].get('question'))[:70]+'（'+queue[x]['_review_status']+'）',key=question_key)
+        r=queue[qid]
+        rid=r.get('result_id')
+        prev=mine.get(rid,{})
+        st.markdown('#### '+r['question'])
+        st.caption('分類：'+(clean(r.get('category')) or '未分類')+'｜'+REF[r['reference_type'] if rid else reference(r)[0]])
+        st.caption('題目狀態：'+r['_review_status'])
         a,b=st.columns(2)
-        with a:
-            st.markdown('##### 標準／參考答案'); st.info(r.get('expected_answer') or '未提供'); st.write('預期處置：',r.get('expected_action') or '未確認'); st.write('標準來源：',r.get('expected_source') or '未提供')
+        with a: reference_panel(r)
         with b:
-            st.markdown('##### AI 實際回答'); st.write(r['actual_answer']); st.write('引用：',SOURCE[r['source_status']]); st.write(r.get('actual_source') or '未提供'); st.write('系統處置：',r.get('actual_action') or '未記錄'); st.write('回應秒數：',r['response_time'] if r.get('response_time') is not None else '未計時')
+            if rid: response_panel(r)
+            else:
+                st.info('尚未保存客服回答。請將此題送至實際客服，再貼上完整回答。')
+        if not rid:
+            record_answer(r,qid,'review')
+            st.info('保存回答後即可在本頁進行七項評分。評分前須先保存實測回答。')
+            st.stop()
+        if prev: st.success('此題已有你的評分紀錄，可修改後再儲存。')
+        st.markdown('### 人工品質評分')
         is_ver=r['verification_status']=='verified'
-        pre=f'rev31::{uid}::{rid}::'
+        pre=f'rev32::{uid}::{rid}::'
         def idx(opts,k,transform=lambda x:x):
             if k not in prev: return None
             v=transform(prev[k]); return opts.index(v) if v in opts else None
@@ -201,7 +268,16 @@ else:
                     st.session_state.notice='已儲存題目 '+r['question_id']; st.rerun()
                 except Exception as e: safe_error(e,'儲存評分')
     else:
-        if not reviews: st.info('尚無評分。'); st.stop()
+        if page=='成果報表':
+            coverage(queue,mine,reviews,scope_known)
+            assessed_ids={r['result_id'] for r in reviews}
+            if queue:
+                track=pd.DataFrame([{'題號':qid,'分類':clean(r.get('category')) or '未分類','已保存回答':bool(r.get('result_id')),'至少一人已評':r.get('result_id') in assessed_ids,'我的評分':r.get('result_id') in mine} for qid,r in queue.items()])
+                summary=track.groupby('分類').agg(題數=('題號','count'),已保存回答=('已保存回答','sum'),已評題數=('至少一人已評','sum'))
+                st.subheader('各類問題測試進度')
+                st.dataframe(summary.reset_index(),hide_index=True)
+                st.download_button('匯出測試進度 CSV',track.to_csv(index=False).encode('utf-8-sig'),f'{project}_{run}_progress.csv')
+        if not reviews: st.info('尚無評分；品質指標待評分後呈現。'); st.stop()
         df=pd.DataFrame(reviews).merge(pd.DataFrame(batch),on='result_id',suffixes=('','_recorded'))
         metrics=['accuracy_score','citation_score','action_correct','hallucination']
         for k in metrics: df[k]=pd.to_numeric(df[k],errors='coerce')
@@ -221,13 +297,26 @@ else:
             else:
                 st.warning('包含未核對的人工判斷，僅供觀察；不可視為已驗證的 AI 品質成效。')
             g=report_df.groupby('result_id')[metrics].mean()
-            cols=st.columns(5); cols[0].metric('已評題數',f'{len(g)}/{len(batch)}')
+            cols=st.columns(5); cols[0].metric('已評回答',f'{len(g)}/{len(batch)}')
             for col,k,name in zip(cols[1:],metrics,['平均回答正確性','平均引用分數','處置正確率','幻覺判定率']):
                 v=g[k].mean(); col.metric(name,'—' if pd.isna(v) else (f'{v:.1f} 分' if k.endswith('score') else f'{v:.1%}')); col.caption(f'可評估題數 {g[k].count()}')
             time=pd.to_numeric(pd.Series([r.get('response_time') for r in batch]),errors='coerce').dropna()
             st.metric('平均回應時間（模擬值'+'）' if project=='demo' else '平均回應時間（紀錄值）',f'{time.mean():.2f} 秒' if len(time) else '—'); st.caption(f'有計時 {len(time)}/{len(batch)} 題')
             bycat=g.reset_index().merge(pd.DataFrame(batch)[['result_id','category']],on='result_id'); bycat['category']=bycat.category.fillna('未分類')
-            st.subheader('各類問題分數'); st.bar_chart(bycat.groupby('category')[['accuracy_score','citation_score']].mean())
+            st.subheader('各類問題分數')
+            bycat_summary=bycat.groupby('category')[['accuracy_score','citation_score']].mean()
+            if bycat_summary.notna().any().any(): st.bar_chart(bycat_summary)
+            else: st.info('目前範圍沒有可計算的分數。')
+            st.subheader('逐題品質結果')
+            detail=g.reset_index().merge(pd.DataFrame(batch)[['result_id','question_id','category','verification_status']],on='result_id')
+            detail.insert(0,'project_id',project)
+            detail.insert(1,'test_run_id',run)
+            detail.insert(2,'data_type','demo' if project=='demo' else 'real')
+            detail.insert(3,'test_method',method)
+            detail.insert(4,'report_scope',view)
+            detail['review_count']=detail['result_id'].map(df.groupby('result_id').reviewer_id.nunique())
+            st.dataframe(detail[['question_id','category','verification_status','review_count']+metrics].rename(columns={'question_id':'題號','category':'分類','verification_status':'核對狀態','review_count':'評分人數','accuracy_score':'回答正確性','citation_score':'引用正確性','action_correct':'處置符合比例','hallucination':'幻覺判定比例'}).sort_values('題號'),hide_index=True)
+            st.download_button('匯出逐題品質彙總 CSV',detail.to_csv(index=False).encode('utf-8-sig'),f'{project}_{run}_quality_summary.csv')
             st.subheader('評分差異｜共同複核')
             st.caption('此區及錯誤類型、CSV 保留全部人工評分，便於共同複核。')
             rows=[]

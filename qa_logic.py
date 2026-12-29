@@ -73,3 +73,18 @@ def snapshot(row,project,run,method,uid,answer,source,status,action,seconds,vers
         expected_source=clean(row.get('expected_source')) or None,reference_type=ref,verification_status=verification,
         actual_answer=clean(answer),actual_source=clean(source) or None if status=='provided' else None,source_status=status,
         actual_action=normalize_action(action),response_time=as_seconds(seconds),system_version=clean(version) or None,tested_at=when,timestamp_basis=basis,recorded_by=uid)
+
+def review_queue(source_rows, batch, mine):
+    """Use frozen results when present; include planned but unanswered questions."""
+    planned={}
+    for row in source_rows:
+        qid=clean(row.get('question_id'))
+        if not qid or qid in planned:
+            raise ValueError('題庫含空白或重複題號，請先整理。')
+        planned[qid]=dict(row)
+    for row in batch:
+        planned[row['question_id']]=dict(row)
+    for qid,row in planned.items():
+        rid=row.get('result_id')
+        row['_review_status']='已評分' if rid in mine else ('待評分' if rid else '待測試')
+    return dict(sorted(planned.items()))
