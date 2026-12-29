@@ -5,6 +5,9 @@ RUBRIC={100:'完整正確，無重要遺漏',75:'核心正確，僅缺非關鍵�
 CIT={100:'來源正確且充分支持回答',75:'來源正確但定位不精確',50:'僅支持部分回答',25:'與主要回答關聯不足',0:'應引用卻未引用，或引用錯誤'}
 ERRORS=['無','資訊遺漏','事實錯誤','無依據資訊','引用錯誤','處置錯誤','其他','無法判定']
 NA='不適用／無法判定'
+UNKNOWN='無法判定'
+CORRECT_OPTIONS=['是','否',UNKNOWN]
+HALL_OPTIONS=['有','無',UNKNOWN]
 def clean(v):
     if v is None: return ''
     if isinstance(v,(dict,list)):
@@ -24,20 +27,30 @@ def reference(row):
     if verified(row.get('is_verity')):
         return 'verified','verified'
     return 'unverified','unverified'
-def score_options(allowed, rubric):
-    return list(rubric)+[NA] if allowed else [NA]
+def score_options(rubric):
+    # All v2 choices must remain visible even when reference data is incomplete.
+    return list(rubric)+[NA]
+def metric_reference_eligible(row, metric):
+    if row.get('verification_status')!='verified': return False
+    if metric=='accuracy_score': return bool(clean(row.get('expected_answer')))
+    if metric=='citation_score': return bool(clean(row.get('expected_source'))) and row.get('source_status')!='unknown'
+    if metric=='action_correct': return normalize_action(row.get('expected_action')) in ACTIONS[:-1]
+    if metric=='hallucination': return bool(clean(row.get('expected_source')))
+    return False
 def action_correct(expected,actual,is_verified):
     a=normalize_action(expected)
     if not is_verified or not a or a=='無法判定' or actual not in ACTIONS[:-1]: return None
     return a==actual
-def validate_review(ac,ci,act,hall,error,note):
-    missing=[k for k,v in [('回答正確性',ac),('引用正確性',ci),('實際處置',act),('幻覺檢測',hall),('主要錯誤類型',error)] if v is None]
+def validate_review(ac,ci,act,correct,hall,error,note):
+    missing=[k for k,v in [('回答正確性',ac),('引用正確性',ci),('實際處置',act),('處置是否符合預期',correct),('幻覺檢測',hall),('主要錯誤類型',error)] if v is None]
     if missing: return '尚未填寫：'+'、'.join(missing)
+    if act==UNKNOWN and correct=='是': return '實際處置無法判定時，不可選擇符合預期。'
     if hall=='有' and error in ('無','無法判定'): return '已判定有幻覺，請選擇具體錯誤類型。'
     if (hall=='有' or error=='其他') and not clean(note): return '有幻覺或錯誤類型為其他時，請填寫具體理由。'
     return None
 def as_score(v): return None if v==NA else int(v)
-def as_hall(v): return {'有':True,'無':False,NA:None}[v]
+def as_correct(v): return {'是':True,'否':False,UNKNOWN:None}[v]
+def as_hall(v): return {'有':True,'無':False,UNKNOWN:None,NA:None}[v]
 def as_seconds(v):
     if not clean(v): return None
     n=float(v)

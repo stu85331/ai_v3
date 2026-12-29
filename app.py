@@ -5,9 +5,9 @@ from qa_logic import *
 import re, logging
 from uuid import uuid4
 
-st.set_page_config(page_title='AI 客服品質評估 v3.0',page_icon='📋',layout='wide')
+st.set_page_config(page_title='AI 客服品質評估 v3.1',page_icon='📋',layout='wide')
 st.title('AI 智慧客服｜品質評估平台')
-st.caption('v3.0｜手動實測・多人評分・專案分流')
+st.caption('v3.1｜恢復完整人工評分・手動實測・專案分流')
 PROJECTS={'training':('原60題｜計畫申請客服','golden_dataset'),'demo':('10題｜模擬校準','golden_dataset_demo'),'manufacturing':('製造業｜客服實測','golden_dataset_manufacturing')}
 METHODS={'manual':'手動貼上實際回答','imported':'讀取既有測試回答'}
 REF={'verified':'已核對標準','unverified':'參考答案尚未驗證','none':'無標準答案'}
@@ -141,9 +141,9 @@ if page=='測試紀錄':
     if batch:
         st.dataframe(pd.DataFrame(batch)[['question_id','question','system_version','response_time','recorded_by']],hide_index=True)
 elif page=='評分手冊':
-    st.write('以原始文件為準，不因文字不同扣分。無核對標準的題目可記錄實際處置、備註及缺失，但不宣稱回答正確率或幻覺率。')
+    st.write('以原始文件為準，不因文字不同扣分。所有題目均顯示完整人工評分選項。若缺乏判斷依據，請選擇無法判定；未核對題目的人工分數僅作觀察，不可宣稱正式品質成效。')
     st.table(pd.DataFrame({'分數':list(RUBRIC),'回答正確性':list(RUBRIC.values()),'引用正確性':list(CIT.values())}))
-    st.write('有幻覺或錯誤類型「其他」時必填具體理由。引用不適用、未核對、未記錄者皆不計入分母。')
+    st.write('有幻覺或錯誤類型「其他」時必填具體理由。不適用／無法判定以 NULL 儲存，不納入分母；報表可切換全部人工評分或僅有核對依據的評分。')
 else:
     if not batch: st.info('本批次未保存回答。請先到「測試紀錄」。'); st.stop()
     ids={r['result_id']:r for r in batch}
@@ -168,31 +168,34 @@ else:
         with b:
             st.markdown('##### AI 實際回答'); st.write(r['actual_answer']); st.write('引用：',SOURCE[r['source_status']]); st.write(r.get('actual_source') or '未提供'); st.write('系統處置：',r.get('actual_action') or '未記錄'); st.write('回應秒數：',r['response_time'] if r.get('response_time') is not None else '未計時')
         is_ver=r['verification_status']=='verified'
-        pre=f'rev::{uid}::{rid}::'
+        pre=f'rev31::{uid}::{rid}::'
         def idx(opts,k,transform=lambda x:x):
             if k not in prev: return None
             v=transform(prev[k]); return opts.index(v) if v in opts else None
-        def score_index(opts,k): return idx(opts,k,lambda x:NA if x is None else x) if len(opts)>1 else 0
-        acopts=score_options(is_ver and bool(clean(r.get('expected_answer'))),RUBRIC)
-        ciopts=score_options(is_ver and bool(clean(r.get('expected_source'))) and r['source_status']!='unknown',CIT)
+        def score_index(opts,k): return idx(opts,k,lambda x:NA if x is None else x)
+        lacking=[label for metric,label in [('accuracy_score','回答正確性'),('citation_score','引用正確性'),('action_correct','處置符合性'),('hallucination','幻覺判斷')] if not metric_reference_eligible(r,metric)]
+        if lacking:
+            st.warning('部分評估缺少已核對依據：'+'、'.join(lacking)+'。仍可人工選擇；若無法判斷，請選「不適用／無法判定」。缺少核對依據的分數只列入全部人工評分，不列入有核對依據的統計。')
+        acopts=score_options(RUBRIC)
+        ciopts=score_options(CIT)
         ac=st.radio('1. 回答正確性',acopts,index=score_index(acopts,'accuracy_score'),format_func=lambda x:x if x==NA else f'{x} 分｜{RUBRIC[x]}',key=pre+'ac')
         ci=st.radio('2. 引用正確性',ciopts,index=score_index(ciopts,'citation_score'),format_func=lambda x:x if x==NA else f'{x} 分｜{CIT[x]}',key=pre+'ci')
         act=st.radio('3. 實際處置方式',ACTIONS,index=idx(ACTIONS,'actual_action'),horizontal=True,key=pre+'act')
-        correct=action_correct(r.get('expected_action'),act,is_ver)
-        st.write('4. 處置是否符合預期：', '無法判定' if correct is None else ('是' if correct else '否'))
-        hopts=['有','無',NA] if is_ver and clean(r.get('expected_source')) else [NA]
-        hall=st.radio('5. 幻覺判斷',hopts,index=(idx(hopts,'hallucination',lambda x:NA if x is None else ('有' if x else '無')) if len(hopts)>1 else 0),horizontal=True,key=pre+'hall')
+        correct_choice=st.radio('4. 處置是否符合預期',CORRECT_OPTIONS,index=idx(CORRECT_OPTIONS,'action_correct',lambda x:UNKNOWN if x is None else ('是' if x else '否')),horizontal=True,key=pre+'correct')
+        suggestion=action_correct(r.get('expected_action'),act,is_ver)
+        if suggestion is not None: st.caption('依已核對的預期處置比對：'+('相符' if suggestion else '不相符')+'。請依實際回答自行選擇。')
+        hall=st.radio('5. 是否有無依據的事實主張（幻覺）？',HALL_OPTIONS,index=idx(HALL_OPTIONS,'hallucination',lambda x:UNKNOWN if x is None else ('有' if x else '無')),horizontal=True,key=pre+'hall')
         # Use separate key when options change; incompatible old choice cannot leak.
         errs=[e for e in ERRORS if e not in ('無','無法判定')] if hall=='有' else ERRORS
         error=st.selectbox('6. 主要錯誤類型',errs,index=idx(errs,'error_type'),key=pre+'err_'+str(hall=='有'))
         note=st.text_area('7. 評分理由／改善建議',value=prev.get('reviewer_note',''),key=pre+'note',help='有幻覺或其他錯誤時必填，其餘選填。')
-        issue=validate_review(ac,ci,act,hall,error,note)
+        issue=validate_review(ac,ci,act,correct_choice,hall,error,note)
         if issue: st.warning(issue)
         else: st.info('評分完整，可以儲存。')
         if st.button('儲存評分',type='primary',key=pre+'save'):
             if issue: st.error(issue)
             else:
-                payload=dict(result_id=rid,reviewer_id=uid,accuracy_score=as_score(ac),citation_score=as_score(ci),actual_action=act,action_correct=correct,hallucination=as_hall(hall),error_type=error,reviewer_note=note.strip(),updated_at=datetime.now(timezone.utc).isoformat())
+                payload=dict(result_id=rid,reviewer_id=uid,accuracy_score=as_score(ac),citation_score=as_score(ci),actual_action=act,action_correct=as_correct(correct_choice),hallucination=as_hall(hall),error_type=error,reviewer_note=note.strip(),updated_at=datetime.now(timezone.utc).isoformat())
                 try:
                     c.table('qa_reviews_v3').upsert(payload,on_conflict='result_id,reviewer_id').execute()
                     st.session_state.notice='已儲存題目 '+r['question_id']; st.rerun()
@@ -208,7 +211,16 @@ else:
             st.download_button('匯出我的評分 CSV',df.to_csv(index=False).encode('utf-8-sig'),'my_reviews_v3.csv')
         else:
             st.caption('僅統計目前專案、批次及測試方式。每題先平均評分者，再對可評估題目平均；NULL 不納入分母。非仲裁結果。')
-            g=df.groupby('result_id')[metrics].mean()
+            view=st.radio('品質分數統計範圍',['全部人工評分（含未核對，供觀察）','僅有核對依據（正式評估參考）'],horizontal=True,key='report_scope_v31')
+            report_df=df.copy()
+            if view.startswith('僅'):
+                for k in metrics:
+                    eligible=report_df['result_id'].map(lambda rid:metric_reference_eligible(ids[rid],k))
+                    report_df.loc[~eligible,k]=float('nan')
+                st.caption('每項指標分別檢查其核對依據與資料完整性。模擬專案仍只供校準。')
+            else:
+                st.warning('包含未核對的人工判斷，僅供觀察；不可視為已驗證的 AI 品質成效。')
+            g=report_df.groupby('result_id')[metrics].mean()
             cols=st.columns(5); cols[0].metric('已評題數',f'{len(g)}/{len(batch)}')
             for col,k,name in zip(cols[1:],metrics,['平均回答正確性','平均引用分數','處置正確率','幻覺判定率']):
                 v=g[k].mean(); col.metric(name,'—' if pd.isna(v) else (f'{v:.1f} 分' if k.endswith('score') else f'{v:.1%}')); col.caption(f'可評估題數 {g[k].count()}')
@@ -217,6 +229,7 @@ else:
             bycat=g.reset_index().merge(pd.DataFrame(batch)[['result_id','category']],on='result_id'); bycat['category']=bycat.category.fillna('未分類')
             st.subheader('各類問題分數'); st.bar_chart(bycat.groupby('category')[['accuracy_score','citation_score']].mean())
             st.subheader('評分差異｜共同複核')
+            st.caption('此區及錯誤類型、CSV 保留全部人工評分，便於共同複核。')
             rows=[]
             for result_id, grp in df.groupby('result_id'):
                 if grp.reviewer_id.nunique()<2: continue
