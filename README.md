@@ -1,12 +1,14 @@
-# AI 智慧客服品質評估平台 v3.2
+# AI 智慧客服品質評估平台 v3.3
+
+**已部署 v3.2：上傳 app.py 與新增 qa_report.py 即可。** 詳見 UPGRADE_v3_3.md。原有評分、SQL、Secrets、套件均不變。以下保留 v3.2 操作說明。
 獨立升級版。保留 v1.0、v2.0、v2.1 及其資料；無須 AI API key。
 
 ## 已部署 v3.0／v3.1：直接更新
-僅替換 GitHub 中的 app.py 和 qa_logic.py（兩檔一起提交）。保留 requirements.txt、原 Secrets、原網址及所有 v3 資料表/紀錄，不需重跑 SQL。網站標題下顯示 v3.2 即更新成功。
+替換 GitHub 中的 app.py 和 qa_logic.py，並新增 qa_report.py（三檔一起提交）。保留 requirements.txt、原 Secrets、原網址及所有 v3 資料表/紀錄，不需重跑 SQL。網站標題下顯示 v3.3 即更新成功；另需新增 qa_report.py。
 
 ## 安裝最短路徑（尚未部署 v3）
 1. Supabase SQL Editor 貼上執行 setup_v3.sql（新增/配置 v3 專用資料表，製造業題庫若已存在會保留內容，但會調整其 RLS 與授權；如有其他應用依賴此表，執行前先確認）。原60題、模擬題庫、qa_reviews_v2 不變。
-2. 新建 GitHub 私人 repo，例如 ai-customer-service-qa-v3，放入 app.py、qa_logic.py、requirements.txt、.streamlit/config.toml、.gitignore；不要上傳真實金鑰。若要直接更新現有網站，也可備份舊 repo/branch 後替換兩個 Python 檔；v3 不讀舊評分表。
+2. 新建 GitHub 私人 repo，例如 ai-customer-service-qa-v3，放入 app.py、qa_logic.py、qa_report.py、requirements.txt、.streamlit/config.toml、.gitignore；不要上傳真實金鑰。若要直接更新現有網站，也可備份舊 repo/branch 後替換 app.py、qa_logic.py 並新增 qa_report.py；v3 不讀舊評分表。
 3. Streamlit Community Cloud 部署 app.py，使用 Private app 並邀請組員。確認私人存取，再貼上 v2.1 原本的 Secrets。既有 server_key 權限很高，絕不可公開或提供給組員。
 4. Secrets 格式如下；保留真實金鑰及姓名，不要把範例直接當成真值。
    

@@ -2,11 +2,12 @@ import streamlit as st
 import pandas as pd
 from supabase import create_client
 from qa_logic import *
+from qa_report import render_agreement
 import re, logging
 
-st.set_page_config(page_title='AI 客服品質評估 v3.2',page_icon='📋',layout='wide')
+st.set_page_config(page_title='AI 客服品質評估 v3.3',page_icon='📋',layout='wide')
 st.title('AI 智慧客服｜品質評估平台')
-st.caption('v3.2｜製造業實測與模擬校準共用評分流程')
+st.caption('v3.3｜製造業實測與模擬校準・評分一致性分析')
 PROJECTS={'training':('原60題｜計畫申請客服','golden_dataset'),'demo':('10題｜模擬校準','golden_dataset_demo'),'manufacturing':('製造業｜客服實測','golden_dataset_manufacturing')}
 METHODS={'manual':'手動貼上實際回答','imported':'讀取既有測試回答'}
 REF={'verified':'已核對標準','unverified':'參考答案尚未驗證','none':'無標準答案'}
@@ -277,7 +278,11 @@ else:
                 st.subheader('各類問題測試進度')
                 st.dataframe(summary.reset_index(),hide_index=True)
                 st.download_button('匯出測試進度 CSV',track.to_csv(index=False).encode('utf-8-sig'),f'{project}_{run}_progress.csv')
-        if not reviews: st.info('尚無評分；品質指標待評分後呈現。'); st.stop()
+        if not reviews:
+            st.info('尚無評分；品質指標待評分後呈現。')
+            if page=='成果報表':
+                render_agreement(queue,reviews,members,project,run,method,scope_known)
+            st.stop()
         df=pd.DataFrame(reviews).merge(pd.DataFrame(batch),on='result_id',suffixes=('','_recorded'))
         metrics=['accuracy_score','citation_score','action_correct','hallucination']
         for k in metrics: df[k]=pd.to_numeric(df[k],errors='coerce')
@@ -317,6 +322,7 @@ else:
             detail['review_count']=detail['result_id'].map(df.groupby('result_id').reviewer_id.nunique())
             st.dataframe(detail[['question_id','category','verification_status','review_count']+metrics].rename(columns={'question_id':'題號','category':'分類','verification_status':'核對狀態','review_count':'評分人數','accuracy_score':'回答正確性','citation_score':'引用正確性','action_correct':'處置符合比例','hallucination':'幻覺判定比例'}).sort_values('題號'),hide_index=True)
             st.download_button('匯出逐題品質彙總 CSV',detail.to_csv(index=False).encode('utf-8-sig'),f'{project}_{run}_quality_summary.csv')
+            render_agreement(queue,reviews,members,project,run,method,scope_known)
             st.subheader('評分差異｜共同複核')
             st.caption('此區及錯誤類型、CSV 保留全部人工評分，便於共同複核。')
             rows=[]
